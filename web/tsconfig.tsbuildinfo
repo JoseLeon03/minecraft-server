@@ -1,0 +1,1 @@
+{"root":["./src/app.tsx","./src/api.ts","./src/main.tsx","./src/types.ts","./src/components/confirmmodal.tsx","./src/components/loginview.tsx","./src/components/toast.tsx","./src/views/backupsview.tsx","./src/views/consoleview.tsx","./src/views/coreversionsview.tsx","./src/views/dashboardview.tsx","./src/views/pluginsview.tsx","./src/views/schedulerview.tsx"],"version":"5.9.3"}

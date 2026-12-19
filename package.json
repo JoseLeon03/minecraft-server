@@ -1,0 +1,33 @@
+{
+  "name": "craftops-panel",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Web app self-hosted tipo Aternos para administrar Minecraft cross-play (Java/Bedrock) sobre Ubuntu + systemd",
+  "main": "dist/index.js",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "dev:server": "tsc -p tsconfig.json && node dist/index.js",
+    "build:server": "tsc -p tsconfig.json",
+    "build:web": "npm --prefix web run build",
+    "build": "npm run build:server && npm run build:web",
+    "build:tests": "tsc -p tsconfig.test.json",
+    "test": "npm run build:tests && node --test dist-tests/tests/*.test.js",
+    "start": "node dist/index.js",
+    "hash-password": "node -e \"const c=require('crypto'); const p=process.argv[1]; if(!p){console.error('Uso: npm run hash-password -- TU_PASSWORD'); process.exit(1);} const s=c.randomBytes(16).toString('hex'); console.log('scrypt$'+s+'$'+c.scryptSync(p,s,64).toString('hex'));\""
+  },
+  "dependencies": {
+    "cookie-parser": "^1.4.7",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "multer": "^1.4.5-lts.2"
+  },
+  "devDependencies": {
+    "@types/cookie-parser": "^1.4.8",
+    "@types/express": "^4.17.21",
+    "@types/multer": "^1.4.12",
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.2"
+  }
+}

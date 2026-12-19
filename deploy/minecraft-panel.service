@@ -1,0 +1,38 @@
+# Unidad systemd nativa para CraftOps Panel
+# Instalar en Ubuntu:
+#   sudo cp deploy/minecraft-panel.service /etc/systemd/system/minecraft-panel.service
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now minecraft-panel.service
+#
+# NOTA: Corre como servicio nativo (NO Docker) para operar systemctl,
+# /root/minecraft-server y /root/backups sin friccion.
+# Ajusta WorkingDirectory si instalas el panel en otra ruta.
+
+[Unit]
+Description=CraftOps Panel - Administracion web Minecraft Cross-Play (Java/Bedrock)
+After=network-online.target minecraft.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/craftops-panel
+EnvironmentFile=/opt/craftops-panel/.env
+ExecStart=/usr/bin/node /opt/craftops-panel/dist/index.js
+Restart=on-failure
+RestartSec=5
+User=root
+Group=root
+
+# Endurecimiento compatible con systemctl y acceso a /root/minecraft-server y /root/backups
+NoNewPrivileges=false
+PrivateTmp=true
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=minecraft-panel
+
+# Limites razonables
+LimitNOFILE=65536
+MemoryMax=512M
+
+[Install]
+WantedBy=multi-user.target
