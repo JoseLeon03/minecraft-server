@@ -24,6 +24,13 @@ export function ConsoleView({ notify, onRefreshDash }: Props) {
   const [lines, setLines] = useState<ParsedLogLine[]>([]);
   const [diagnostics, setDiagnostics] = useState<LogDiagnostic[]>([]);
   const [failedFiles, setFailedFiles] = useState<string[]>([]);
+  const [logMeta, setLogMeta] = useState<{
+    logPath: string;
+    exists: boolean;
+    usingSandbox?: boolean;
+    error?: string;
+    mtimeIso?: string | null;
+  } | null>(null);
   const [filter, setFilter] = useState<FilterKey>('ALL');
   const [search, setSearch] = useState('');
   const [paused, setPaused] = useState(false);
@@ -32,26 +39,59 @@ export function ConsoleView({ notify, onRefreshDash }: Props) {
   const consoleRef = useRef<HTMLDivElement | null>(null);
   const pausedRef = useRef(paused);
   pausedRef.current = paused;
+  const connectedRef = useRef(connected);
+  connectedRef.current = connected;
 
-  const loadDiagnostics = async () => {
+  const loadDiagnostics = async (alsoReplaceLines = false) => {
     try {
       const res = await apiFetch<{
+        logPath: string;
+        exists: boolean;
+        usingSandbox?: boolean;
+        mtimeIso?: string | null;
+        lines: ParsedLogLine[];
         analysis: { diagnostics: LogDiagnostic[] };
         failedFiles: string[];
       }>('/logs?limit=300');
       setDiagnostics(res.analysis.diagnostics);
       setFailedFiles(res.failedFiles);
-    } catch {
-      // ignore
+      setLogMeta({
+        logPath: res.logPath,
+        exists: res.exists,
+        usingSandbox: res.usingSandbox,
+        mtimeIso: res.mtimeIso,
+      });
+      if (alsoReplaceLines && !pausedRef.current) {
+        setLines(res.lines);
+      }
+    } catch (err) {
+      setLogMeta((prev) => ({
+        logPath: prev?.logPath ?? 'logs/latest.log',
+        exists: false,
+        error: err instanceof Error ? err.message : 'No se pudo consultar /api/logs',
+      }));
     }
   };
 
   useEffect(() => {
-    loadDiagnostics();
+    // Load initial snapshot immediately via REST so console is NEVER blank even if SSE lags
+    loadDiagnostics(true);
     const es = new EventSource('/api/logs/stream', { withCredentials: true });
 
     es.addEventListener('open', () => setConnected(true));
     es.addEventListener('error', () => setConnected(false));
+
+    es.addEventListener('status', (ev) => {
+      try {
+        const st = JSON.parse((ev as MessageEvent).data) as {
+          logPath: string;
+          exists: boolean;
+          usingSandbox?: boolean;
+          error?: string;
+        };
+        setLogMeta((prev) => ({ ...prev, ...st }));
+      } catch { /* ignore */ }
+    });
 
     es.addEventListener('init', (ev) => {
       try {
@@ -72,7 +112,10 @@ export function ConsoleView({ notify, onRefreshDash }: Props) {
       setLines([]);
     });
 
-    const diagTimer = setInterval(loadDiagnostics, 8000);
+    // Automatic HTTP polling fallback if SSE disconnects / is buffered by reverse proxy
+    const diagTimer = setInterval(() => {
+      loadDiagnostics(!connectedRef.current);
+    }, 3000);
     return () => {
       es.close();
       clearInterval(diagTimer);
@@ -111,6 +154,29 @@ export function ConsoleView({ notify, onRefreshDash }: Props) {
 
   return (
     <div className="stack">
+      {logMeta && (!logMeta.exists || logMeta.error) && (
+        <div className="banner banner-err">
+          <div>
+            <strong>No se encontró o no se puede leer el archivo de log</strong>
+            <div className="mono" style={{ marginTop: 3 }}>Ruta buscada: {logMeta.logPath}</div>
+            <div style={{ marginTop: 3, fontSize: 12.5 }}>
+              {logMeta.error ??
+                'Verifica MC_SERVER_DIR=/root/minecraft-server y permisos de lectura en tu archivo .env (y si estás en Ubuntu asegúrate de tener DRY_RUN=false).'}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {logMeta?.usingSandbox && (
+        <div className="banner banner-warn">
+          <div>
+            <strong>Estás viendo un log SIMULADO (DRY-RUN)</strong> — Ruta:{' '}
+            <span className="mono">{logMeta.logPath}</span>. Para ver los logs reales de tu servidor Minecraft, configura{' '}
+            <span className="mono">DRY_RUN=false</span> y <span className="mono">DRY_RUN_USE_SANDBOX=false</span> en <span className="mono">.env</span> y reinicia el panel.
+          </div>
+        </div>
+      )}
+
       {/* Diagnostic summary cards */}
       {diagnostics.length > 0 && (
         <div className="card stack-sm">
@@ -150,11 +216,14 @@ export function ConsoleView({ notify, onRefreshDash }: Props) {
       <div className="card stack">
         <div className="flex-between">
           <div className="flex-row">
-            <span className={`badge ${connected ? 'badge-ok' : 'badge-err'}`}>
+            <span className={`badge ${connected ? 'badge-ok' : 'badge-warn'}`}>
               <span className="pulse-dot" />
-              {connected ? 'SSE en vivo' : 'Reconectando'}
+              {connected ? 'SSE en vivo' : 'Polling fallback (3s)'}
             </span>
-            <span className="dim">Mostrando {filtered.length} de {lines.length} lineas</span>
+            <span className="dim">
+              {logMeta?.logPath ? <span className="mono">{logMeta.logPath} · </span> : null}
+              Mostrando {filtered.length} de {lines.length} líneas
+            </span>
           </div>
           <div className="flex-row">
             <button className="btn btn-sm" onClick={() => setPaused((p) => !p)}>
@@ -167,8 +236,8 @@ export function ConsoleView({ notify, onRefreshDash }: Props) {
             >
               <ArrowDownToLine size={13} /> Auto-scroll
             </button>
-            <button className="btn btn-sm" onClick={loadDiagnostics}>
-              <RefreshCw size={13} /> Re-analizar
+            <button className="btn btn-sm" onClick={() => loadDiagnostics(true)}>
+              <RefreshCw size={13} /> Recargar
             </button>
           </div>
         </div>

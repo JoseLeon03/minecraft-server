@@ -60,7 +60,7 @@ startSchedulerLoop();
 const server = app.listen(config.panelPort, config.panelHost, () => {
   console.log('====================================================================');
   console.log(`CraftOps Panel iniciado en http://${config.panelHost}:${config.panelPort}`);
-  console.log(`Modo operativo: ${config.dryRun ? 'DRY-RUN (simulacion segura)' : 'PRODUCCION (systemd nativo)'}`);
+  console.log(`Modo operativo: ${config.dryRun ? 'DRY-RUN (simulacion)' : 'PRODUCCION (servidor real)'} — ${config.dryRunReason}`);
   console.log(`Servidor MC:    ${config.serverDir}`);
   console.log(`Backups:        ${config.backupsDir}`);
   console.log(`Servicio unit:  ${config.serviceName}`);

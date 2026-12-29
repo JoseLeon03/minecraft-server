@@ -93,11 +93,15 @@ apiRouter.use(csrfGuard);
 // ---------------- Public health & auth routes ----------------
 
 apiRouter.get('/health', (_req, res) => {
+  const logPath = getLogFilePath();
   res.json({
     ok: true,
     dryRun: config.dryRun,
+    dryRunReason: config.dryRunReason,
     mode: config.dryRun ? 'dry-run' : 'production',
     serviceName: config.serviceName,
+    usingSandbox: config.dryRunUseSandbox,
+    logExists: fs.existsSync(logPath),
   });
 });
 
@@ -162,15 +166,15 @@ apiRouter.get('/dashboard', async (_req, res) => {
   try {
     const [metrics, javaPing, backups] = await Promise.all([
       getServiceMetrics(),
-      config.dryRun
+      config.dryRunUseSandbox
         ? Promise.resolve({
             online: store.get().dryRunService.status === 'active',
-            playersOnline: 1,
+            playersOnline: 0,
             playersMax: 20,
-            samplePlayers: ['SteveJava'] as string[],
-            versionName: 'Purpur 26.2',
+            samplePlayers: [] as string[],
+            versionName: 'Simulación DRY-RUN',
             protocol: 776,
-            latencyMs: 2,
+            latencyMs: 0,
           })
         : pingMinecraftJava('127.0.0.1', config.endpoints.javaPort, 1500),
       listBackups(),
@@ -199,7 +203,7 @@ apiRouter.get('/dashboard', async (_req, res) => {
         online: javaPing.online ? javaPing.playersOnline : logAnalysis.playersOnlineEstimate.length,
         max: javaPing.playersMax ?? 20,
         names: javaPing.samplePlayers.length ? javaPing.samplePlayers : logAnalysis.playersOnlineEstimate,
-        source: javaPing.online ? (config.dryRun ? 'dry-run' : 'slp') : 'logs',
+        source: config.dryRunUseSandbox ? 'dry-run-sandbox' : javaPing.online ? 'slp' : 'logs',
       },
       core: {
         display:
@@ -423,7 +427,15 @@ apiRouter.get('/logs', (req, res) => {
     const limitRaw = Number.parseInt(String(req.query.limit ?? config.logTailLines), 10);
     const limit = Number.isFinite(limitRaw) ? Math.max(20, Math.min(2000, limitRaw)) : config.logTailLines;
     const logPath = getLogFilePath();
-    const rawLines = readLogTail(logPath, limit);
+    const exists = fs.existsSync(logPath);
+    let sizeBytes = 0;
+    let mtimeIso: string | null = null;
+    if (exists) {
+      const st = fs.statSync(logPath);
+      sizeBytes = st.size;
+      mtimeIso = st.mtime.toISOString();
+    }
+    const rawLines = exists ? readLogTail(logPath, limit) : [];
     const failedFiles = scanFailedJarFiles(getPluginsDir());
     const parsedLines = rawLines.map((line, i) => parseLogLine(line, i));
     const analysis = analyzeLogs(rawLines, {
@@ -433,7 +445,12 @@ apiRouter.get('/logs', (req, res) => {
 
     res.json({
       ok: true,
+      dryRun: config.dryRun,
+      usingSandbox: config.dryRunUseSandbox,
       logPath,
+      exists,
+      sizeBytes,
+      mtimeIso,
       lines: parsedLines,
       analysis,
       failedFiles,
@@ -456,14 +473,26 @@ apiRouter.get('/logs/stream', (req, res) => {
   const logPath = getLogFilePath();
   let lastSize = 0;
   let lineIndex = 0;
+  let hadFile = fs.existsSync(logPath);
 
   const sendEvent = (event: string, payload: unknown) => {
     res.write(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`);
   };
 
-  const initialLines = readLogTail(logPath, 150);
-  if (fs.existsSync(logPath)) {
-    lastSize = fs.statSync(logPath).size;
+  sendEvent('status', {
+    logPath,
+    exists: hadFile,
+    dryRun: config.dryRun,
+    usingSandbox: config.dryRunUseSandbox,
+  });
+
+  const initialLines = hadFile ? readLogTail(logPath, 150) : [];
+  if (hadFile) {
+    try {
+      lastSize = fs.statSync(logPath).size;
+    } catch {
+      lastSize = 0;
+    }
   }
   sendEvent(
     'init',
@@ -471,7 +500,22 @@ apiRouter.get('/logs/stream', (req, res) => {
   );
 
   const poll = setInterval(() => {
-    if (!fs.existsSync(logPath)) return;
+    const existsNow = fs.existsSync(logPath);
+    if (existsNow !== hadFile) {
+      hadFile = existsNow;
+      sendEvent('status', {
+        logPath,
+        exists: existsNow,
+        dryRun: config.dryRun,
+        usingSandbox: config.dryRunUseSandbox,
+      });
+      if (!existsNow) {
+        lastSize = 0;
+        return;
+      }
+    }
+    if (!existsNow) return;
+
     try {
       const stat = fs.statSync(logPath);
       if (stat.size < lastSize) {
@@ -498,8 +542,12 @@ apiRouter.get('/logs/stream', (req, res) => {
           );
         }
       }
-    } catch {
-      // ignore transient read race
+    } catch (err) {
+      sendEvent('status', {
+        logPath,
+        exists: false,
+        error: err instanceof Error ? err.message : 'Error leyendo latest.log',
+      });
     }
   }, 1000);
 

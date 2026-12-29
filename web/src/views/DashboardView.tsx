@@ -66,14 +66,17 @@ export function DashboardView({ data, onRefresh, onNavigate, notify }: Props) {
   return (
     <div className="stack">
       {data.dryRun && (
-        <div className="banner banner-warn">
+        <div className="banner banner-err">
           <div>
-            <strong>Modo DRY-RUN activo</strong> — El panel esta simulando{' '}
-            <span className="mono">{data.service.serviceName}</span> sobre sandbox local (
-            <span className="mono">{data.paths.effectiveServerDir}</span>). En Ubuntu con{' '}
-            <span className="mono">DRY_RUN=false</span> operara sobre{' '}
-            <span className="mono">{data.paths.configuredServerDir}</span> y{' '}
-            <span className="mono">{data.paths.configuredBackupsDir}</span>.
+            <strong>⚠ Estás en MODO SIMULACIÓN (DRY-RUN): NO estás viendo tu servidor real.</strong>
+            <div style={{ marginTop: 4, fontSize: 12.5 }}>
+              Los jugadores, logs, reinicios y actualizaciones se leen/simulan sobre{' '}
+              <span className="mono">{data.paths.effectiveServerDir}</span>. Para conectar el panel a tu servidor real en Ubuntu, añade en <span className="mono">.env</span>:{' '}
+              <span className="mono">DRY_RUN=false</span> y <span className="mono">DRY_RUN_USE_SANDBOX=false</span> (con{' '}
+              <span className="mono">MC_SERVER_DIR={data.paths.configuredServerDir}</span> y{' '}
+              <span className="mono">BACKUP_DIR={data.paths.configuredBackupsDir}</span>) y reinicia{' '}
+              <span className="mono">minecraft-panel.service</span>.
+            </div>
           </div>
         </div>
       )}

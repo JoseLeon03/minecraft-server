@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import dotenv from 'dotenv';
 
@@ -25,13 +26,22 @@ function envStr(key: string, fallback: string): string {
 }
 
 const dataDir = path.resolve(envStr('PANEL_DATA_DIR', './data'));
-const dryRun = envBool('DRY_RUN', true);
-const dryRunUseSandbox = dryRun && envBool('DRY_RUN_USE_SANDBOX', true);
 
 const configuredServerDir = envStr('MC_SERVER_DIR', '/root/minecraft-server');
 const configuredBackupsDir = process.env.BACKUP_DIR?.trim()
   ? process.env.BACKUP_DIR.trim()
   : envStr('MC_BACKUPS_DIR', '/root/backups');
+
+const explicitDryRun = process.env.DRY_RUN !== undefined && process.env.DRY_RUN.trim() !== '';
+const autoLinuxProd = !explicitDryRun && process.platform === 'linux' && fs.existsSync(configuredServerDir);
+const dryRun = explicitDryRun ? envBool('DRY_RUN', true) : !autoLinuxProd;
+const dryRunReason = explicitDryRun
+  ? `DRY_RUN=${dryRun} (definido en .env)`
+  : autoLinuxProd
+    ? `AUTO-PRODUCCIÓN (Linux detectado con ${configuredServerDir})`
+    : `AUTO-DRY-RUN (no se encontró ${configuredServerDir} en ${process.platform})`;
+
+const dryRunUseSandbox = dryRun && envBool('DRY_RUN_USE_SANDBOX', true);
 
 const effectiveServerDir = dryRunUseSandbox
   ? path.join(dataDir, 'dry-run-server')
@@ -94,6 +104,7 @@ export const config = {
   quarantineDir: path.join(dataDir, 'quarantine'),
   cacheDir: path.join(dataDir, 'cache'),
   dryRun,
+  dryRunReason,
   dryRunSeed: envBool('DRY_RUN_SEED', true),
   dryRunUseSandbox,
 
