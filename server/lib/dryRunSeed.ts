@@ -138,13 +138,64 @@ export function ensureDryRunSandbox(): void {
     [
       'server-port=25565',
       'online-mode=true',
+      'white-list=false',
       'max-players=20',
       'motd=CraftOps Cross-Play (Java + Bedrock)',
       'level-name=world',
+      'level-seed=-491827364512345',
+      'gamemode=survival',
       'difficulty=normal',
       'view-distance=10',
+      'enable-rcon=false',
+      'rcon.port=25575',
+      'rcon.password=',
       '',
     ].join('\n'),
+    'utf8',
+  );
+
+  // Sample players JSON files (Java + Bedrock/Floodgate)
+  fs.writeFileSync(
+    path.join(config.serverDir, 'ops.json'),
+    JSON.stringify(
+      [
+        { uuid: '853c80ef-3c37-49fd-aa49-938b674adae6', name: 'SteveJava', level: 4, bypassesPlayerLimit: false },
+        { uuid: '00000000-0000-0000-0009-01f8c4d2e101', name: '.JoseBedrock', level: 4, bypassesPlayerLimit: false },
+      ],
+      null,
+      2,
+    ),
+    'utf8',
+  );
+  fs.writeFileSync(
+    path.join(config.serverDir, 'whitelist.json'),
+    JSON.stringify(
+      [
+        { uuid: '853c80ef-3c37-49fd-aa49-938b674adae6', name: 'SteveJava' },
+        { uuid: '00000000-0000-0000-0009-01f8c4d2e101', name: '.JoseBedrock' },
+        { uuid: 'ec561538-f3fd-461d-aff5-086b22154bce', name: 'AlexMC' },
+      ],
+      null,
+      2,
+    ),
+    'utf8',
+  );
+  fs.writeFileSync(
+    path.join(config.serverDir, 'banned-players.json'),
+    JSON.stringify([], null, 2),
+    'utf8',
+  );
+  fs.writeFileSync(
+    path.join(config.serverDir, 'usercache.json'),
+    JSON.stringify(
+      [
+        { name: 'SteveJava', uuid: '853c80ef-3c37-49fd-aa49-938b674adae6', expiresOn: '2027-01-19 12:00:00 +0000' },
+        { name: '.JoseBedrock', uuid: '00000000-0000-0000-0009-01f8c4d2e101', expiresOn: '2027-01-18 22:30:00 +0000' },
+        { name: 'AlexMC', uuid: 'ec561538-f3fd-461d-aff5-086b22154bce', expiresOn: '2027-01-15 18:10:00 +0000' },
+      ],
+      null,
+      2,
+    ),
     'utf8',
   );
   fs.writeFileSync(path.join(config.serverDir, 'config', 'paper-global.yml'), 'proxies:\n  velocity:\n    enabled: false\n', 'utf8');

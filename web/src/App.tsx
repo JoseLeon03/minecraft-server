@@ -1,43 +1,41 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   Archive,
-  CalendarClock,
+  Globe,
   LayoutDashboard,
   LogOut,
-  Package,
   RefreshCw,
   Server,
   ShieldAlert,
-  Terminal,
-  Wrench,
+  ShieldCheck,
+  Users,
 } from 'lucide-react';
 import { apiFetch, ApiError } from './api';
 import type { DashboardData } from './types';
 import { LoginView } from './components/LoginView';
 import { ToastStack, type ToastItem } from './components/Toast';
 import { DashboardView } from './views/DashboardView';
-import { ConsoleView } from './views/ConsoleView';
-import { BackupsView } from './views/BackupsView';
-import { CoreVersionsView } from './views/CoreVersionsView';
-import { PluginsView } from './views/PluginsView';
-import { SchedulerView } from './views/SchedulerView';
+import { UpdatesView } from './views/UpdatesView';
+import { WorldView } from './views/WorldView';
+import { PlayersView } from './views/PlayersView';
+import { BackupsLogsView } from './views/BackupsLogsView';
 
-type TabKey = 'dashboard' | 'console' | 'backups' | 'core' | 'plugins' | 'scheduler';
+type TabKey = 'summary' | 'updates' | 'world' | 'players' | 'backups';
 
 const TAB_TITLES: Record<TabKey, string> = {
-  dashboard: 'Dashboard en vivo',
-  console: 'Consola y diagnostico de logs',
-  backups: 'Backups y restauracion',
-  core: 'Versiones del nucleo (Purpur / Paper)',
-  plugins: 'Plugins y compatibilidad cross-play',
-  scheduler: 'Actualizacion automatica e incidentes',
+  summary: 'Resumen del servidor',
+  updates: 'Actualizaciones',
+  world: 'Mundo y semilla',
+  players: 'Jugadores (Java + Bedrock)',
+  backups: 'Backups / Logs',
 };
 
 export default function App() {
   const [authChecked, setAuthChecked] = useState(false);
   const [username, setUsername] = useState<string | null>(null);
   const [dryRunHint, setDryRunHint] = useState(false);
-  const [tab, setTab] = useState<TabKey>('dashboard');
+  const [tab, setTab] = useState<TabKey>('summary');
+  const [backupsSubSection, setBackupsSubSection] = useState<'backups' | 'logs' | 'audit'>('backups');
   const [dashboard, setDashboard] = useState<DashboardData | null>(null);
   const [loadingDash, setLoadingDash] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
@@ -47,7 +45,7 @@ export default function App() {
     setToasts((prev) => [...prev, { id, kind, message }]);
     setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 5200);
+    }, 5500);
   }, []);
 
   const loadDashboard = useCallback(async () => {
@@ -59,7 +57,7 @@ export default function App() {
       if (err instanceof ApiError && err.status === 401) {
         setUsername(null);
       } else {
-        notify('err', err instanceof Error ? err.message : 'Error cargando dashboard');
+        notify('err', err instanceof Error ? err.message : 'Error cargando resumen');
       }
     } finally {
       setLoadingDash(false);
@@ -91,6 +89,16 @@ export default function App() {
     setDashboard(null);
   };
 
+  const openLogsSection = () => {
+    setBackupsSubSection('logs');
+    setTab('backups');
+  };
+
+  const openBackupsSection = () => {
+    setBackupsSubSection('backups');
+    setTab('backups');
+  };
+
   if (!authChecked) {
     return (
       <div className="login-page">
@@ -103,9 +111,20 @@ export default function App() {
     return <LoginView dryRun={dryRunHint} onSuccess={(user) => setUsername(user)} />;
   }
 
+  const isDryRun = dashboard?.dryRun ?? dryRunHint;
   const activeState = dashboard?.service.activeState ?? 'unknown';
   const critCount = dashboard?.diagnostics.filter((d) => d.severity === 'critical').length ?? 0;
-  const unresolvedCount = dashboard?.counts.unresolvedIncidents ?? 0;
+
+  const statusLabel =
+    activeState === 'active'
+      ? 'Online'
+      : activeState === 'activating' || activeState === 'deactivating'
+        ? 'Reiniciando'
+        : activeState === 'inactive'
+          ? 'Offline'
+          : activeState === 'failed'
+            ? 'Error'
+            : activeState;
 
   return (
     <div className="app-shell">
@@ -121,43 +140,58 @@ export default function App() {
         </div>
 
         <nav className="nav-list">
-          <button className={`nav-btn ${tab === 'dashboard' ? 'active' : ''}`} onClick={() => setTab('dashboard')}>
-            <span className="nav-btn-left"><LayoutDashboard size={16} /> Dashboard</span>
+          <button
+            className={`nav-btn ${tab === 'summary' ? 'active' : ''}`}
+            onClick={() => setTab('summary')}
+          >
+            <span className="nav-btn-left"><LayoutDashboard size={16} /> Resumen</span>
           </button>
-          <button className={`nav-btn ${tab === 'console' ? 'active' : ''}`} onClick={() => setTab('console')}>
-            <span className="nav-btn-left"><Terminal size={16} /> Consola y logs</span>
-            {critCount > 0 && <span className="nav-badge">{critCount}</span>}
+
+          <button
+            className={`nav-btn ${tab === 'updates' ? 'active' : ''}`}
+            onClick={() => setTab('updates')}
+          >
+            <span className="nav-btn-left"><RefreshCw size={16} /> Actualizaciones</span>
           </button>
-          <button className={`nav-btn ${tab === 'backups' ? 'active' : ''}`} onClick={() => setTab('backups')}>
-            <span className="nav-btn-left"><Archive size={16} /> Backups</span>
-            {dashboard && <span className="nav-badge warn">{dashboard.counts.backups}</span>}
+
+          <button
+            className={`nav-btn ${tab === 'world' ? 'active' : ''}`}
+            onClick={() => setTab('world')}
+          >
+            <span className="nav-btn-left"><Globe size={16} /> Mundo</span>
           </button>
-          <button className={`nav-btn ${tab === 'core' ? 'active' : ''}`} onClick={() => setTab('core')}>
-            <span className="nav-btn-left"><Wrench size={16} /> Nucleo</span>
+
+          <button
+            className={`nav-btn ${tab === 'players' ? 'active' : ''}`}
+            onClick={() => setTab('players')}
+          >
+            <span className="nav-btn-left"><Users size={16} /> Jugadores</span>
           </button>
-          <button className={`nav-btn ${tab === 'plugins' ? 'active' : ''}`} onClick={() => setTab('plugins')}>
-            <span className="nav-btn-left"><Package size={16} /> Plugins</span>
-            {(dashboard?.failedJarFiles.length ?? 0) > 0 && (
-              <span className="nav-badge">{dashboard?.failedJarFiles.length}</span>
-            )}
-          </button>
-          <button className={`nav-btn ${tab === 'scheduler' ? 'active' : ''}`} onClick={() => setTab('scheduler')}>
-            <span className="nav-btn-left"><CalendarClock size={16} /> Auto-Update</span>
-            {unresolvedCount > 0 && <span className="nav-badge">{unresolvedCount}</span>}
+
+          <button
+            className={`nav-btn ${tab === 'backups' ? 'active' : ''}`}
+            onClick={openBackupsSection}
+          >
+            <span className="nav-btn-left"><Archive size={16} /> Backups / Logs</span>
+            {critCount > 0 ? (
+              <span className="nav-badge">{critCount}</span>
+            ) : dashboard ? (
+              <span className="nav-badge warn">{dashboard.counts.backups}</span>
+            ) : null}
           </button>
         </nav>
 
         <div className="sidebar-footer">
           <div className="flex-between">
-            <span>Unidad</span>
+            <span>Servicio</span>
             <span className="mono">{dashboard?.service.serviceName ?? 'minecraft.service'}</span>
           </div>
           <div className="flex-between">
-            <span>Sesion</span>
+            <span>Sesión</span>
             <span style={{ color: 'var(--text)' }}>{username}</span>
           </div>
           <button className="btn btn-sm" onClick={handleLogout} style={{ width: '100%' }}>
-            <LogOut size={13} /> Cerrar sesion
+            <LogOut size={13} /> Cerrar sesión
           </button>
         </div>
       </aside>
@@ -166,12 +200,17 @@ export default function App() {
         <header className="topbar">
           <div className="topbar-left">
             <h1 className="topbar-title" style={{ margin: 0 }}>{TAB_TITLES[tab]}</h1>
-            {dashboard?.dryRun && (
+            {isDryRun ? (
               <span className="badge badge-warn">
-                <ShieldAlert size={12} /> DRY-RUN
+                <ShieldAlert size={12} /> SIMULACIÓN (DRY-RUN)
+              </span>
+            ) : (
+              <span className="badge badge-ok">
+                <ShieldCheck size={12} /> PRODUCCIÓN (servidor real)
               </span>
             )}
           </div>
+
           <div className="topbar-right">
             <span
               className={`badge ${
@@ -179,48 +218,62 @@ export default function App() {
                   ? 'badge-ok'
                   : activeState === 'failed'
                     ? 'badge-err'
-                    : 'badge-muted'
+                    : activeState === 'activating' || activeState === 'deactivating'
+                      ? 'badge-warn'
+                      : 'badge-muted'
               }`}
             >
               <span className="pulse-dot" />
-              {activeState === 'active' ? 'Activo' : activeState === 'inactive' ? 'Detenido' : activeState}
+              {statusLabel}
             </span>
             <button className="btn btn-sm" onClick={loadDashboard} disabled={loadingDash}>
-              <RefreshCw size={13} /> Actualizar
+              <RefreshCw size={13} /> Refrescar
             </button>
           </div>
         </header>
 
         <main className="content">
-          {tab === 'dashboard' && (
+          {tab === 'summary' && (
             <DashboardView
               data={dashboard}
               onRefresh={loadDashboard}
-              onNavigate={(t) => setTab(t)}
+              onNavigate={(target) => {
+                if (target === 'console') openLogsSection();
+                else if (target === 'backups') openBackupsSection();
+                else if (target === 'core' || target === 'plugins' || target === 'scheduler') setTab('updates');
+              }}
               notify={notify}
             />
           )}
-          {tab === 'console' && <ConsoleView notify={notify} onRefreshDash={loadDashboard} />}
-          {tab === 'backups' && <BackupsView notify={notify} onRefreshDash={loadDashboard} />}
-          {tab === 'core' && (
-            <CoreVersionsView
-              dryRun={Boolean(dashboard?.dryRun)}
+          {tab === 'updates' && (
+            <UpdatesView
+              dryRun={isDryRun}
               notify={notify}
               onRefreshDash={loadDashboard}
+              onOpenLogs={openLogsSection}
+              onOpenBackups={openBackupsSection}
             />
           )}
-          {tab === 'plugins' && (
-            <PluginsView
-              dryRun={Boolean(dashboard?.dryRun)}
+          {tab === 'world' && (
+            <WorldView
               notify={notify}
               onRefreshDash={loadDashboard}
+              onOpenLogs={openLogsSection}
+              onOpenBackups={openBackupsSection}
             />
           )}
-          {tab === 'scheduler' && (
-            <SchedulerView
-              dryRun={Boolean(dashboard?.dryRun)}
+          {tab === 'players' && (
+            <PlayersView
+              notify={notify}
+              onOpenLogs={openLogsSection}
+              onOpenBackups={openBackupsSection}
+            />
+          )}
+          {tab === 'backups' && (
+            <BackupsLogsView
               notify={notify}
               onRefreshDash={loadDashboard}
+              initialSection={backupsSubSection}
             />
           )}
         </main>

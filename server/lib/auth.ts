@@ -169,13 +169,27 @@ export function csrfGuard(req: Request, res: Response, next: NextFunction): void
   } catch {
     // invalid origin
   }
-  res.status(403).json({ error: 'Solicitud bloqueada por politica CSRF (Origin no permitido).' });
+  res.status(403).json({
+    ok: false,
+    code: 'CSRF_BLOCKED',
+    title: 'Solicitud bloqueada por seguridad (CSRF)',
+    message: 'El origen de la petición no coincide con la dirección del panel.',
+    cause: 'Puede haber un proxy inverso enviando un Host distinto o un acceso desde un dominio no autorizado en ALLOWED_ORIGIN.',
+    nextStep: 'Recarga la página desde la URL principal del panel o configura ALLOWED_ORIGIN en el archivo .env.',
+  });
 }
 
 export function requireAuth(req: Request, res: Response, next: NextFunction): void {
   const actor = getAuthenticatedActor(req);
   if (!actor) {
-    res.status(401).json({ error: 'Autenticacion requerida.' });
+    res.status(401).json({
+      ok: false,
+      code: 'AUTH_REQUIRED',
+      title: 'Sesión requerida o expirada',
+      message: 'Debes iniciar sesión para ejecutar esta acción.',
+      cause: 'Tu sesión craftops_session expiró, se reinició el panel o el navegador no envió la cookie.',
+      nextStep: 'Vuelve a iniciar sesión e inténtalo de nuevo.',
+    });
     return;
   }
   (req as Request & { actor?: string }).actor = actor;

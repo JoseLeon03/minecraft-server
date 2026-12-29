@@ -207,6 +207,35 @@ export async function getServiceMetrics(): Promise<ServiceMetrics> {
   }
 }
 
+export async function isServiceActive(): Promise<boolean> {
+  if (config.dryRun) {
+    return store.get().dryRunService.status === 'active';
+  }
+  const args = ['is-active', config.serviceName];
+  assertAllowedSystemctlArgs(args, config.serviceName);
+  try {
+    const res = await safeExecFile('systemctl', args, { timeoutMs: 8000 });
+    return res.exitCode === 0 && res.stdout.trim() === 'active';
+  } catch {
+    return false;
+  }
+}
+
+export async function waitForServiceActive(
+  timeoutMs = 30_000,
+  pollIntervalMs = 2000,
+): Promise<boolean> {
+  if (config.dryRun) {
+    return store.get().dryRunService.status === 'active';
+  }
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await isServiceActive()) return true;
+    await new Promise((r) => setTimeout(r, pollIntervalMs));
+  }
+  return await isServiceActive();
+}
+
 export async function controlService(
   action: 'start' | 'stop' | 'restart',
   actor: string,

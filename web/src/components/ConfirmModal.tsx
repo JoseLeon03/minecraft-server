@@ -37,7 +37,7 @@ export function ConfirmModal({
             <X size={16} />
           </button>
         </div>
-        <p className="muted" style={{ margin: '0 0 18px', fontSize: 13.5 }}>
+        <p className="muted" style={{ margin: '0 0 18px', fontSize: 13.5, whiteSpace: 'pre-line' }}>
           {description}
         </p>
         <div className="flex-row" style={{ justifyContent: 'flex-end' }}>

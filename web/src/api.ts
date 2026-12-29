@@ -1,41 +1,110 @@
+import type { ErrorAlertPayload } from './types';
+
 export class ApiError extends Error {
   status: number;
   data: unknown;
+  alert: ErrorAlertPayload;
+
   constructor(message: string, status: number, data?: unknown) {
     super(message);
     this.status = status;
     this.data = data;
+    if (
+      data &&
+      typeof data === 'object' &&
+      'title' in data &&
+      'cause' in data &&
+      'nextStep' in data
+    ) {
+      const d = data as ErrorAlertPayload;
+      this.alert = {
+        ok: false,
+        code: String(d.code ?? `HTTP_${status}`),
+        title: String(d.title),
+        message: String(d.message ?? message),
+        cause: String(d.cause),
+        nextStep: String(d.nextStep),
+        details: d.details ? String(d.details) : undefined,
+      };
+    } else {
+      this.alert = {
+        ok: false,
+        code: `HTTP_${status}`,
+        title: 'No se pudo completar la operación',
+        message,
+        cause:
+          status === 0
+            ? 'El panel no respondió (puede estar reiniciándose o sin conexión).'
+            : `El servidor respondió con código HTTP ${status}.`,
+        nextStep: 'Espera unos segundos y pulsa "Reintentar". Si el problema sigue, revisa el log del panel.',
+        details: typeof data === 'string' ? data : JSON.stringify(data ?? message),
+      };
+    }
   }
 }
 
 export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers ?? {});
+  const method = (init.method ?? 'GET').toUpperCase();
   if (init.body && !(init.body instanceof FormData) && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
+  if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS') {
+    headers.set('X-CraftOps-CSRF', '1');
+  }
 
-  const res = await fetch(`/api${path}`, {
-    ...init,
-    headers,
-    credentials: 'same-origin',
-  });
+  let res: Response;
+  try {
+    res = await fetch(`/api${path}`, {
+      ...init,
+      method,
+      headers,
+      credentials: 'include',
+    });
+  } catch (networkErr) {
+    throw new ApiError(
+      'No se pudo contactar con el backend del panel.',
+      0,
+      networkErr instanceof Error ? networkErr.message : String(networkErr),
+    );
+  }
 
   let data: unknown = null;
   const contentType = res.headers.get('content-type') ?? '';
   if (contentType.includes('application/json')) {
-    data = await res.json();
+    try {
+      data = await res.json();
+    } catch {
+      data = null;
+    }
   } else {
     data = await res.text();
   }
 
   if (!res.ok) {
     const errMsg =
-      typeof data === 'object' && data && 'error' in data
-        ? String((data as { error: unknown }).error)
-        : `Error HTTP ${res.status}`;
+      typeof data === 'object' && data && 'message' in data
+        ? String((data as { message: unknown }).message)
+        : typeof data === 'object' && data && 'error' in data
+          ? String((data as { error: unknown }).error)
+          : `Error HTTP ${res.status}`;
     throw new ApiError(errMsg, res.status, data);
   }
   return data as T;
+}
+
+export function extractAlert(err: unknown, fallbackTitle = 'Ocurrió un error'): ErrorAlertPayload {
+  if (err instanceof ApiError) return err.alert;
+  const msg = err instanceof Error ? err.message : String(err ?? 'Error inesperado');
+  return {
+    ok: false,
+    code: 'CLIENT_ERROR',
+    title: fallbackTitle,
+    message: msg,
+    cause: 'La operación falló antes de completarse en el navegador o servidor.',
+    nextStep: 'Pulsa "Reintentar". Si vuelve a ocurrir, revisa "Backups / Logs".',
+    details: msg,
+  };
 }
 
 export function formatBytes(bytes: number | null | undefined): string {

@@ -14,6 +14,7 @@ import {
   setSessionCookie,
   verifyCredentials,
 } from '../lib/auth';
+import { AppError, sendAppError } from '../lib/errors';
 import { createRateLimiter } from '../lib/security';
 import { analyzeLogs, parseLogLine, readLogTail, scanFailedJarFiles } from '../lib/logParser';
 import { controlService, getServiceMetrics } from '../lib/systemd';
@@ -39,6 +40,17 @@ import {
   runSchedulerCheck,
   updateSchedulerConfig,
 } from '../lib/scheduler';
+import {
+  applyUpdate,
+  checkAllUpdates,
+  getUpdateStatus,
+} from '../lib/updatesManager';
+import { getWorldInfo, updateWorldSeed } from '../lib/worldManager';
+import {
+  executePlayerAction,
+  getPlayersOverview,
+  type PlayerActionType,
+} from '../lib/playersManager';
 import { store } from '../lib/store';
 
 type AuthReq = Request & { actor?: string };
@@ -54,7 +66,7 @@ const upload = multer({
   },
   fileFilter: (_req, file, cb) => {
     if (!file.originalname.toLowerCase().endsWith('.jar')) {
-      cb(new Error('Solo se aceptan archivos con extension .jar'));
+      cb(new Error('Solo se aceptan archivos con extensión .jar'));
       return;
     }
     cb(null, true);
@@ -72,7 +84,7 @@ const apiLimiter = createRateLimiter({
 const loginLimiter = createRateLimiter({
   windowMs: config.loginRateLimitWindowMs,
   max: config.loginRateLimitMax,
-  message: 'Demasiados intentos de inicio de sesion. Espera unos minutos.',
+  message: 'Demasiados intentos de inicio de sesión. Espera unos minutos.',
 });
 
 apiRouter.use(apiLimiter);
@@ -84,6 +96,7 @@ apiRouter.get('/health', (_req, res) => {
   res.json({
     ok: true,
     dryRun: config.dryRun,
+    mode: config.dryRun ? 'dry-run' : 'production',
     serviceName: config.serviceName,
   });
 });
@@ -107,9 +120,19 @@ apiRouter.post('/auth/login', loginLimiter, (req, res) => {
       action: 'auth.login',
       target: 'panel',
       result: 'error',
-      detail: 'Credenciales invalidas',
+      detail: 'Credenciales inválidas',
     });
-    res.status(401).json({ error: 'Usuario o contrasena incorrectos.' });
+    sendAppError(
+      res,
+      new AppError({
+        statusCode: 401,
+        code: 'INVALID_CREDENTIALS',
+        title: 'Usuario o contraseña incorrectos',
+        message: 'No se pudo iniciar sesión con esas credenciales.',
+        cause: 'El usuario o la contraseña no coinciden con ADMIN_USERNAME / ADMIN_PASSWORD_HASH del archivo .env.',
+        nextStep: 'Revisa tus credenciales e inténtalo de nuevo.',
+      }),
+    );
     return;
   }
 
@@ -142,9 +165,9 @@ apiRouter.get('/dashboard', async (_req, res) => {
       config.dryRun
         ? Promise.resolve({
             online: store.get().dryRunService.status === 'active',
-            playersOnline: 0,
+            playersOnline: 1,
             playersMax: 20,
-            samplePlayers: [] as string[],
+            samplePlayers: ['SteveJava'] as string[],
             versionName: 'Purpur 26.2',
             protocol: 776,
             latencyMs: 2,
@@ -179,7 +202,9 @@ apiRouter.get('/dashboard', async (_req, res) => {
         source: javaPing.online ? (config.dryRun ? 'dry-run' : 'slp') : 'logs',
       },
       core: {
-        display: logAnalysis.coreDisplay ?? `${state.pinnedCore.software === 'paper' ? 'Paper' : 'Purpur'} ${state.pinnedCore.version ?? '26.2'}-${state.pinnedCore.build ?? '2632'}`,
+        display:
+          logAnalysis.coreDisplay ??
+          `${state.pinnedCore.software === 'paper' ? 'Paper' : 'Purpur'} ${state.pinnedCore.version ?? '26.2'}-${state.pinnedCore.build ?? '2632'}`,
         software: logAnalysis.coreName?.toLowerCase() === 'paper' ? 'paper' : state.pinnedCore.software,
         version: logAnalysis.coreVersion ?? state.pinnedCore.version,
         build: logAnalysis.coreBuild ?? state.pinnedCore.build,
@@ -217,10 +242,14 @@ apiRouter.get('/dashboard', async (_req, res) => {
         lockedOut: state.scheduler.lockedOut,
         lastCheckAt: state.scheduler.lastCheckAt,
       },
+      updateStatus: getUpdateStatus(),
       lastBackup: backups[0] ?? null,
     });
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Error cargando dashboard' });
+    sendAppError(res, err, {
+      code: 'DASHBOARD_ERROR',
+      title: 'No se pudo cargar el resumen del servidor',
+    });
   }
 });
 
@@ -228,36 +257,193 @@ apiRouter.get('/dashboard', async (_req, res) => {
 apiRouter.post('/service/:action', async (req: AuthReq, res) => {
   const action = req.params.action;
   if (action !== 'start' && action !== 'stop' && action !== 'restart') {
-    res.status(400).json({ error: 'Accion no permitida. Usa start, stop o restart.' });
+    sendAppError(
+      res,
+      new AppError({
+        statusCode: 400,
+        code: 'INVALID_SERVICE_ACTION',
+        title: 'Acción de servicio no válida',
+        message: `La acción "${action}" no está permitida.`,
+        cause: 'Solo se admiten start, stop y restart sobre minecraft.service.',
+        nextStep: 'Usa los botones Iniciar, Detener o Reiniciar del panel.',
+      }),
+    );
     return;
   }
   try {
     const result = await controlService(action, req.actor ?? 'admin');
     res.json(result);
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Error controlando servicio' });
+    sendAppError(res, err, {
+      code: 'SERVICE_CONTROL_FAILED',
+      title: `No se pudo ejecutar "${action}" en ${config.serviceName}`,
+      cause: 'systemctl devolvió un error o el usuario del panel no tiene permisos para controlar la unidad.',
+      nextStep: 'Revisa los logs con journalctl -u minecraft.service y verifica el estado en la pestaña "Backups / Logs".',
+    });
   }
 });
 
-// 2. Logs & diagnostics + SSE stream
-apiRouter.get('/logs', (req, res) => {
-  const limitRaw = Number.parseInt(String(req.query.limit ?? config.logTailLines), 10);
-  const limit = Number.isFinite(limitRaw) ? Math.max(20, Math.min(2000, limitRaw)) : config.logTailLines;
-  const logPath = getLogFilePath();
-  const rawLines = readLogTail(logPath, limit);
-  const failedFiles = scanFailedJarFiles(getPluginsDir());
-  const parsedLines = rawLines.map((line, i) => parseLogLine(line, i));
-  const analysis = analyzeLogs(rawLines, {
-    expectedBedrockPort: config.endpoints.bedrockUdpPort,
-    failedJarFilesOnDisk: failedFiles,
-  });
+// 2. Unified Updates API (Core + Plugins)
+apiRouter.get('/updates/check', async (_req, res) => {
+  try {
+    const result = await checkAllUpdates();
+    res.json(result);
+  } catch (err) {
+    sendAppError(res, err, {
+      code: 'UPDATE_CHECK_FAILED',
+      title: 'No se pudieron comprobar las actualizaciones',
+      cause: 'Las APIs oficiales (Purpur, Paper, GeyserMC o Hangar) no respondieron o hubo un error al leer los JAR locales.',
+      nextStep: 'Espera unos segundos y pulsa "Buscar actualizaciones" otra vez.',
+    });
+  }
+});
 
+apiRouter.get('/updates/status', (_req, res) => {
+  res.json({ ok: true, ...getUpdateStatus() });
+});
+
+apiRouter.post('/updates/apply', async (req: AuthReq, res) => {
+  const target = req.body?.target === 'core' ? 'core' : req.body?.target === 'plugin' ? 'plugin' : null;
+  const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+  const version = typeof req.body?.version === 'string' ? req.body.version.trim() : undefined;
+  const confirm = req.body?.confirm === true;
+
+  if (!target || !name) {
+    sendAppError(
+      res,
+      new AppError({
+        statusCode: 400,
+        code: 'INVALID_UPDATE_PARAMS',
+        title: 'Datos de actualización incompletos',
+        message: 'Debes indicar target ("core" o "plugin") y name.',
+        cause: 'La petición no incluyó los campos obligatorios para identificar qué componente actualizar.',
+        nextStep: 'Pulsa "Actualizar" directamente desde la lista en la pestaña Actualizaciones.',
+      }),
+    );
+    return;
+  }
+
+  try {
+    const result = await applyUpdate({
+      target,
+      name,
+      version,
+      confirm,
+      actor: req.actor ?? 'admin',
+      simulateFailure: Boolean(req.body?.simulateFailure) && config.dryRun,
+    });
+    res.json(result);
+  } catch (err) {
+    sendAppError(res, err, {
+      code: 'UPDATE_APPLY_FAILED',
+      title: `No se pudo actualizar ${name}`,
+      nextStep: 'Revisa los pasos del asistente y los logs en "Backups / Logs".',
+    });
+  }
+});
+
+// 3. World management (seed & safe rotation)
+apiRouter.get('/world', (_req, res) => {
+  try {
+    res.json({ ok: true, ...getWorldInfo() });
+  } catch (err) {
+    sendAppError(res, err, {
+      code: 'WORLD_READ_FAILED',
+      title: 'No se pudo leer la información del mundo',
+      cause: 'server.properties o las carpetas del mundo no están accesibles en MC_SERVER_DIR.',
+      nextStep: 'Verifica que MC_SERVER_DIR en .env apunte a /root/minecraft-server y tenga permisos de lectura.',
+    });
+  }
+});
+
+apiRouter.put('/world/seed', async (req: AuthReq, res) => {
+  try {
+    const result = await updateWorldSeed({
+      seed: req.body?.seed,
+      resetWorld: Boolean(req.body?.resetWorld),
+      confirm: req.body?.confirm === true,
+      actor: req.actor ?? 'admin',
+    });
+    res.json(result);
+  } catch (err) {
+    sendAppError(res, err, {
+      code: 'WORLD_SEED_FAILED',
+      title: 'No se pudo actualizar la semilla del mundo',
+    });
+  }
+});
+
+// 4. Players management (Java + Bedrock/Floodgate)
+apiRouter.get('/players', async (_req, res) => {
+  try {
+    const overview = await getPlayersOverview();
+    res.json(overview);
+  } catch (err) {
+    sendAppError(res, err, {
+      code: 'PLAYERS_READ_FAILED',
+      title: 'No se pudo leer la lista de jugadores',
+      cause: 'Error al leer ops.json, whitelist.json, banned-players.json o usercache.json.',
+      nextStep: 'Verifica que los archivos JSON en MC_SERVER_DIR sean válidos y legibles.',
+    });
+  }
+});
+
+apiRouter.post('/players/action', async (req: AuthReq, res) => {
+  const action = String(req.body?.action ?? '') as PlayerActionType;
+  const reason = typeof req.body?.reason === 'string' ? req.body.reason : undefined;
+  try {
+    const result = await executePlayerAction({
+      action,
+      target: req.body?.target,
+      reason,
+      actor: req.actor ?? 'admin',
+    });
+    res.json(result);
+  } catch (err) {
+    sendAppError(res, err, {
+      code: 'PLAYER_ACTION_FAILED',
+      title: 'No se pudo aplicar la acción al jugador',
+    });
+  }
+});
+
+// 5. Audit & events history
+apiRouter.get('/audit', (_req, res) => {
+  const s = store.get();
   res.json({
-    logPath,
-    lines: parsedLines,
-    analysis,
-    failedFiles,
+    ok: true,
+    auditLog: s.auditLog,
+    incidents: s.incidents,
   });
+});
+
+// 6. Logs & diagnostics + SSE stream
+apiRouter.get('/logs', (req, res) => {
+  try {
+    const limitRaw = Number.parseInt(String(req.query.limit ?? config.logTailLines), 10);
+    const limit = Number.isFinite(limitRaw) ? Math.max(20, Math.min(2000, limitRaw)) : config.logTailLines;
+    const logPath = getLogFilePath();
+    const rawLines = readLogTail(logPath, limit);
+    const failedFiles = scanFailedJarFiles(getPluginsDir());
+    const parsedLines = rawLines.map((line, i) => parseLogLine(line, i));
+    const analysis = analyzeLogs(rawLines, {
+      expectedBedrockPort: config.endpoints.bedrockUdpPort,
+      failedJarFilesOnDisk: failedFiles,
+    });
+
+    res.json({
+      ok: true,
+      logPath,
+      lines: parsedLines,
+      analysis,
+      failedFiles,
+    });
+  } catch (err) {
+    sendAppError(res, err, {
+      code: 'LOGS_READ_FAILED',
+      title: 'No se pudieron leer los logs',
+    });
+  }
 });
 
 apiRouter.get('/logs/stream', (req, res) => {
@@ -275,7 +461,6 @@ apiRouter.get('/logs/stream', (req, res) => {
     res.write(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`);
   };
 
-  // Send initial tail
   const initialLines = readLogTail(logPath, 150);
   if (fs.existsSync(logPath)) {
     lastSize = fs.statSync(logPath).size;
@@ -285,13 +470,11 @@ apiRouter.get('/logs/stream', (req, res) => {
     initialLines.map((line) => parseLogLine(line, lineIndex++)),
   );
 
-  // Poll file growth every 1s (rock-solid across Windows, Linux, logrotate truncation!)
   const poll = setInterval(() => {
     if (!fs.existsSync(logPath)) return;
     try {
       const stat = fs.statSync(logPath);
       if (stat.size < lastSize) {
-        // Log rotated / truncated
         lastSize = 0;
         sendEvent('reset', { reason: 'log_rotated' });
       }
@@ -331,13 +514,16 @@ apiRouter.get('/logs/stream', (req, res) => {
   });
 });
 
-// 3. Backups & restore
+// 7. Backups & restore
 apiRouter.get('/backups', async (_req, res) => {
   try {
     const backups = await listBackups();
-    res.json({ backups, backupsDir: config.backupsDir, dryRun: config.dryRun });
+    res.json({ ok: true, backups, backupsDir: config.backupsDir, dryRun: config.dryRun });
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Error listando backups' });
+    sendAppError(res, err, {
+      code: 'BACKUPS_LIST_FAILED',
+      title: 'No se pudieron listar los respaldos',
+    });
   }
 });
 
@@ -351,7 +537,12 @@ apiRouter.post('/backups', async (req: AuthReq, res) => {
     });
     res.status(201).json({ ok: true, backup: meta });
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Error creando backup' });
+    sendAppError(res, err, {
+      code: 'BACKUP_CREATE_FAILED',
+      title: 'No se pudo crear el respaldo',
+      cause: 'Puede faltar espacio en disco o permisos en BACKUP_DIR (/root/backups).',
+      nextStep: 'Libera espacio o verifica los permisos de /root/backups e inténtalo de nuevo.',
+    });
   }
 });
 
@@ -360,7 +551,10 @@ apiRouter.delete('/backups/:fileName', (req: AuthReq, res) => {
     deleteBackup(req.params.fileName, req.actor ?? 'admin');
     res.json({ ok: true });
   } catch (err) {
-    res.status(400).json({ error: err instanceof Error ? err.message : 'Error eliminando backup' });
+    sendAppError(res, err, {
+      code: 'BACKUP_DELETE_FAILED',
+      title: 'No se pudo eliminar el respaldo',
+    });
   }
 });
 
@@ -374,14 +568,19 @@ apiRouter.post('/backups/:fileName/restore', async (req: AuthReq, res) => {
     });
     res.json(result);
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Error restaurando backup' });
+    sendAppError(res, err, {
+      code: 'BACKUP_RESTORE_FAILED',
+      title: 'No se pudo restaurar el respaldo',
+      nextStep: 'Revisa los logs de restauración antes de iniciar el servidor manualmente.',
+    });
   }
 });
 
-// 4. Core version manager (Purpur / Paper, 5-step upgrade, rollback)
+// 8. Legacy core & plugin routes (maintained cleanly with standardized errors)
 apiRouter.get('/core/status', (_req, res) => {
   const state = store.get();
   res.json({
+    ok: true,
     pinnedCore: state.pinnedCore,
     history: state.coreHistory,
     upgrade: getCoreUpgradeStatus(),
@@ -391,14 +590,18 @@ apiRouter.get('/core/status', (_req, res) => {
 
 apiRouter.get('/core/catalog', async (req, res) => {
   const software = req.query.software === 'paper' ? 'paper' : 'purpur';
-  const version = typeof req.query.version === 'string' && req.query.version.trim()
-    ? req.query.version.trim()
-    : undefined;
+  const version =
+    typeof req.query.version === 'string' && req.query.version.trim()
+      ? req.query.version.trim()
+      : undefined;
   try {
     const catalog = await fetchCoreCatalog(software, version);
     res.json(catalog);
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Error consultando builds' });
+    sendAppError(res, err, {
+      code: 'CORE_CATALOG_FAILED',
+      title: 'No se pudo consultar el catálogo de Purpur/Paper',
+    });
   }
 });
 
@@ -432,7 +635,17 @@ apiRouter.post('/core/upgrade', async (req: AuthReq, res) => {
   const build = typeof req.body?.build === 'string' ? req.body.build.trim() : '';
 
   if (!software || !version || !build || !/^[a-zA-Z0-9._-]+$/.test(version) || !/^[a-zA-Z0-9._-]+$/.test(build)) {
-    res.status(400).json({ error: 'Parametros de nucleo invalidos (software, version, build).' });
+    sendAppError(
+      res,
+      new AppError({
+        statusCode: 400,
+        code: 'INVALID_CORE_PARAMS',
+        title: 'Parámetros de núcleo inválidos',
+        message: 'Debes indicar software, versión y build válidos.',
+        cause: 'Alguno de los parámetros de la solicitud faltaba o contenía caracteres no permitidos.',
+        nextStep: 'Selecciona una build desde la pestaña Actualizaciones.',
+      }),
+    );
     return;
   }
 
@@ -449,7 +662,10 @@ apiRouter.post('/core/upgrade', async (req: AuthReq, res) => {
     const code = job.status === 'blocked' ? 409 : 200;
     res.status(code).json({ ok: job.status === 'completed', job });
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Error en actualizacion de nucleo' });
+    sendAppError(res, err, {
+      code: 'CORE_UPGRADE_FAILED',
+      title: 'Falló la actualización del núcleo',
+    });
   }
 });
 
@@ -458,21 +674,26 @@ apiRouter.post('/core/rollback', async (req: AuthReq, res) => {
     const result = await rollbackCoreFromBak(req.actor ?? 'admin');
     res.json(result);
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Error ejecutando rollback' });
+    sendAppError(res, err, {
+      code: 'CORE_ROLLBACK_FAILED',
+      title: 'No se pudo revertir paper.jar.bak',
+    });
   }
 });
 
-// 5. Plugin / mod manager
 apiRouter.get('/plugins', (_req, res) => {
-  res.json(listInstalledPlugins());
+  res.json({ ok: true, ...listInstalledPlugins() });
 });
 
 apiRouter.post('/plugins/check-updates', async (_req, res) => {
   try {
     const plugins = await checkPluginsUpdates();
-    res.json({ plugins, failedFiles: scanFailedJarFiles(getPluginsDir()) });
+    res.json({ ok: true, plugins, failedFiles: scanFailedJarFiles(getPluginsDir()) });
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Error comprobando actualizaciones' });
+    sendAppError(res, err, {
+      code: 'PLUGIN_CHECK_FAILED',
+      title: 'No se pudieron comprobar actualizaciones de plugins',
+    });
   }
 });
 
@@ -491,7 +712,10 @@ apiRouter.post('/plugins/:fileName/toggle', (req: AuthReq, res) => {
     });
     res.json(result);
   } catch (err) {
-    res.status(400).json({ error: err instanceof Error ? err.message : 'Error cambiando estado del plugin' });
+    sendAppError(res, err, {
+      code: 'PLUGIN_TOGGLE_FAILED',
+      title: 'No se pudo habilitar/deshabilitar el plugin',
+    });
   }
 });
 
@@ -522,17 +746,26 @@ apiRouter.post('/plugins/:fileName/update', async (req: AuthReq, res) => {
     });
     res.json(result);
   } catch (err) {
-    const typed = err as Error & { statusCode?: number; compatibility?: unknown };
-    res.status(typed.statusCode ?? 500).json({
-      error: typed.message,
-      compatibility: typed.compatibility,
+    sendAppError(res, err, {
+      code: 'PLUGIN_UPDATE_FAILED',
+      title: `No se pudo actualizar ${req.params.fileName}`,
     });
   }
 });
 
 apiRouter.post('/plugins/upload', upload.single('jar'), (req: AuthReq, res: Response) => {
   if (!req.file) {
-    res.status(400).json({ error: 'Adjunta un archivo .jar en el campo "jar".' });
+    sendAppError(
+      res,
+      new AppError({
+        statusCode: 400,
+        code: 'JAR_FILE_REQUIRED',
+        title: 'No se recibió ningún archivo .jar',
+        message: 'Adjunta un archivo .jar válido para instalarlo en plugins/.',
+        cause: 'El formulario no incluyó el campo "jar" o la selección estaba vacía.',
+        nextStep: 'Elige un archivo .jar desde tu equipo y vuelve a subirlo.',
+      }),
+    );
     return;
   }
   try {
@@ -546,14 +779,20 @@ apiRouter.post('/plugins/upload', upload.single('jar'), (req: AuthReq, res: Resp
     if (fs.existsSync(req.file.path)) {
       try { fs.unlinkSync(req.file.path); } catch { /* ignore */ }
     }
-    res.status(400).json({ error: err instanceof Error ? err.message : 'JAR invalido' });
+    sendAppError(res, err, {
+      code: 'JAR_UPLOAD_REJECTED',
+      title: 'Archivo .jar rechazado',
+      cause: 'El archivo no es un ZIP/JAR válido o no contiene plugin.yml / paper-plugin.yml.',
+      nextStep: 'Descarga el archivo oficial desde Hangar, Modrinth o GeyserMC e inténtalo de nuevo.',
+    });
   }
 });
 
-// 6. Scheduler, incidents & audit
+// 9. Scheduler & incidents
 apiRouter.get('/scheduler', (_req, res) => {
   const s = store.get();
   res.json({
+    ok: true,
     scheduler: s.scheduler,
     inWindowNow: isWithinWindow(
       s.scheduler.windowStart,
@@ -581,7 +820,10 @@ apiRouter.post('/scheduler/run', async (req: AuthReq, res) => {
     });
     res.json({ ok: true, summary });
   } catch (err) {
-    res.status(409).json({ error: err instanceof Error ? err.message : 'Error ejecutando scheduler' });
+    sendAppError(res, err, {
+      code: 'SCHEDULER_RUN_FAILED',
+      title: 'No se pudo ejecutar la revisión automática',
+    });
   }
 });
 
@@ -600,7 +842,10 @@ apiRouter.post('/incidents/:id/resolve', (req: AuthReq, res) => {
   res.json({ ok: true });
 });
 
-// Multer & fallback JSON error handler
+// Multer & fallback JSON error handler (ALWAYS standardized!)
 apiRouter.use((err: Error, _req: Request, res: Response, _next: express.NextFunction) => {
-  res.status(400).json({ error: err.message || 'Solicitud invalida' });
+  sendAppError(res, err, {
+    code: 'REQUEST_ERROR',
+    title: 'Solicitud inválida',
+  });
 });

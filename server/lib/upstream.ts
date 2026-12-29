@@ -93,7 +93,8 @@ export async function downloadFileAllowlisted(
   url: string,
   destPath: string,
   maxBytes = 350 * 1024 * 1024,
-): Promise<{ sizeBytes: number }> {
+  options: { requireJarMagic?: boolean; minBytes?: number } = {},
+): Promise<{ sizeBytes: number; contentType: string }> {
   if (!isAllowedUpstreamUrl(url, config.allowedUpstreamHosts)) {
     throw new Error(`URL de descarga bloqueada por allowlist: ${url}`);
   }
@@ -102,22 +103,58 @@ export async function downloadFileAllowlisted(
   try {
     const res = await fetch(url, {
       signal: controller.signal,
+      redirect: 'follow',
       headers: { 'User-Agent': 'CraftOps-Panel/1.0 (Self-Hosted Minecraft Admin)' },
     });
     if (!res.ok) {
-      throw new Error(`Descarga fallida (HTTP ${res.status})`);
+      throw new Error(`Descarga fallida (HTTP ${res.status}) desde ${new URL(url).hostname}`);
+    }
+    const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
+    if (
+      contentType.includes('text/html') ||
+      contentType.includes('application/xhtml') ||
+      contentType.includes('application/json') ||
+      contentType.includes('text/plain')
+    ) {
+      throw new Error(
+        `El servidor remoto devolvio una pagina/texto de error (${contentType}) en lugar de un archivo .jar binario.`,
+      );
     }
     const contentLen = res.headers.get('content-length');
     if (contentLen && Number.parseInt(contentLen, 10) > maxBytes) {
       throw new Error(`El artefacto excede el tamano maximo permitido (${Math.round(maxBytes / 1024 / 1024)} MB)`);
     }
     const arrayBuf = await res.arrayBuffer();
-    if (arrayBuf.byteLength > maxBytes) {
+    const buf = Buffer.from(arrayBuf);
+    if (buf.byteLength > maxBytes) {
       throw new Error('El artefacto descargado excede el tamano maximo permitido');
     }
+    const minBytes = options.minBytes ?? (options.requireJarMagic ? 1024 : 1);
+    if (buf.byteLength < minBytes) {
+      throw new Error(
+        `Archivo descargado demasiado pequeno (${buf.byteLength} bytes). Posible descarga truncada o respuesta vacia.`,
+      );
+    }
+    const headAscii = buf.subarray(0, 64).toString('utf8').trimStart().toLowerCase();
+    if (
+      headAscii.startsWith('<!doctype') ||
+      headAscii.startsWith('<html') ||
+      headAscii.startsWith('<?xml') ||
+      headAscii.startsWith('{"error')
+    ) {
+      throw new Error(
+        'El archivo descargado contiene HTML/XML/JSON en vez de un archivo .jar valido (se aborto para no corromper el servidor).',
+      );
+    }
+    if (options.requireJarMagic) {
+      // ZIP/JAR magic bytes: PK\x03\x04
+      if (buf.length < 4 || buf.readUInt32LE(0) !== 0x04034b50) {
+        throw new Error('El archivo descargado no tiene firma binaria ZIP/JAR (PK) valida.');
+      }
+    }
     fs.mkdirSync(path.dirname(destPath), { recursive: true });
-    fs.writeFileSync(destPath, Buffer.from(arrayBuf));
-    return { sizeBytes: arrayBuf.byteLength };
+    fs.writeFileSync(destPath, buf);
+    return { sizeBytes: buf.byteLength, contentType };
   } finally {
     clearTimeout(timer);
   }
@@ -303,9 +340,9 @@ export async function checkPluginLatest(params: {
       return {
         pluginName: params.pluginName,
         sourceType: 'hangar',
-        latestVersion: '5.13.3-SNAPSHOT',
+        latestVersion: '5.13.4-SNAPSHOT',
         buildNumber: null,
-        downloadUrl: null,
+        downloadUrl: 'https://hangar.papermc.io/api/v1/projects/ViaVersion/versions/5.13.4/PAPER/download',
         sha256: null,
         requiresMcMin: null,
         requiresProtocol: null,

@@ -128,6 +128,27 @@ export function DashboardView({ data, onRefresh, onNavigate, notify }: Props) {
           >
             <Square size={15} /> Detener
           </button>
+          <button
+            className="btn"
+            disabled={busy}
+            onClick={async () => {
+              setBusy(true);
+              try {
+                const res = await apiFetch<{ backup: { fileName: string } }>('/backups', {
+                  method: 'POST',
+                  body: JSON.stringify({ note: 'Respaldo rápido desde Resumen' }),
+                });
+                notify('ok', `Backup creado: ${res.backup.fileName}`);
+                onRefresh();
+              } catch (err) {
+                notify('err', err instanceof Error ? err.message : 'No se pudo crear el backup');
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            <HardDrive size={15} /> Backup rápido
+          </button>
         </div>
       </div>
 

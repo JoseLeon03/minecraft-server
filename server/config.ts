@@ -29,7 +29,9 @@ const dryRun = envBool('DRY_RUN', true);
 const dryRunUseSandbox = dryRun && envBool('DRY_RUN_USE_SANDBOX', true);
 
 const configuredServerDir = envStr('MC_SERVER_DIR', '/root/minecraft-server');
-const configuredBackupsDir = envStr('MC_BACKUPS_DIR', '/root/backups');
+const configuredBackupsDir = process.env.BACKUP_DIR?.trim()
+  ? process.env.BACKUP_DIR.trim()
+  : envStr('MC_BACKUPS_DIR', '/root/backups');
 
 const effectiveServerDir = dryRunUseSandbox
   ? path.join(dataDir, 'dry-run-server')

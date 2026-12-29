@@ -1,3 +1,107 @@
+export interface ErrorAlertPayload {
+  ok: false;
+  code: string;
+  title: string;
+  message: string;
+  cause: string;
+  nextStep: string;
+  details?: string;
+}
+
+export type UpdateItemStatus =
+  | 'up-to-date'
+  | 'update-available'
+  | 'incompatible'
+  | 'updating'
+  | 'error';
+
+export interface UnifiedUpdateItem {
+  target: 'core' | 'plugin';
+  name: string;
+  fileName: string;
+  software?: 'purpur' | 'paper';
+  currentVersion: string;
+  latestVersion: string | null;
+  hasUpdate: boolean;
+  status: UpdateItemStatus;
+  downloadUrl: string | null;
+  sha256: string | null;
+  compatibilityWarning: string | null;
+  source: string;
+  isFallback: boolean;
+  isCriticalCrossplay: boolean;
+  notes?: string;
+}
+
+export interface UpdateStepProgress {
+  step: 1 | 2 | 3 | 4;
+  label: string;
+  status: 'pending' | 'running' | 'ok' | 'failed' | 'rolled_back';
+  detail: string;
+}
+
+export interface UpdateStatusSnapshot {
+  isUpdating: boolean;
+  activeTarget: string | null;
+  startedAt: string | null;
+  finishedAt: string | null;
+  outcome: 'idle' | 'running' | 'success' | 'rolled_back' | 'failed';
+  backupDir: string | null;
+  steps: UpdateStepProgress[];
+  lastError: string | null;
+  lastCheckedAt: string | null;
+}
+
+export interface WorldFolderInfo {
+  name: string;
+  sizeBytes: number;
+  exists: boolean;
+}
+
+export interface WorldInfo {
+  levelSeed: string;
+  levelName: string;
+  difficulty: string;
+  gamemode: string;
+  rconEnabled: boolean;
+  rconPort: number;
+  serverPropertiesPath: string;
+  folders: WorldFolderInfo[];
+  totalSizeBytes: number;
+  dryRun: boolean;
+}
+
+export interface PlayerRecord {
+  name: string;
+  uuid: string | null;
+  platform: 'Java' | 'Bedrock';
+  isOp: boolean;
+  isWhitelisted: boolean;
+  isBanned: boolean;
+  banReason: string | null;
+  online: boolean;
+  lastSeen: string | null;
+}
+
+export interface PlayersOverview {
+  ok: true;
+  dryRun: boolean;
+  rconEnabled: boolean;
+  whitelistEnabled: boolean;
+  players: PlayerRecord[];
+  onlineCount: number;
+  counts: {
+    total: number;
+    java: number;
+    bedrock: number;
+    ops: number;
+    whitelisted: number;
+    banned: number;
+  };
+  recentFromLogs: string[];
+  warning?: string;
+}
+
 export type LogLevel = 'INFO' | 'WARN' | 'ERROR' | 'FATAL' | 'DEBUG';
 export type LogTag = 'Geyser' | 'Floodgate' | 'ViaVersion' | 'STUN' | 'NetherNet' | 'Server';
 
